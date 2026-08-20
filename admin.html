@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>管理設定</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="login" class="login-screen">
+  <div class="login-card">
+    <div class="logo-badge">ADMIN</div>
+    <h1>管理ログイン</h1>
+    <input id="email" type="email" placeholder="メールアドレス">
+    <input id="password" type="password" placeholder="パスワード">
+    <button id="loginBtn" class="btn btn-main btn-wide">ログイン</button>
+    <p id="loginError" class="error"></p>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+<header class="topbar">
+  <div><h1>管理設定</h1><p>コーナー追加・削除・並べ替え</p></div>
+  <div class="top-actions">
+    <a href="./staff.html" class="top-link">スタッフ画面</a>
+    <a href="./display.html" target="_blank" class="top-link">表示画面</a>
+    <button id="logoutBtn" class="top-link button-link">ログアウト</button>
+  </div>
+</header>
+
+<main class="admin-wrap">
+  <section class="admin-panel">
+    <div class="admin-title-row">
+      <div><h2>コーナー管理</h2><p>最大12コーナーまで</p></div>
+      <button id="addCornerBtn" class="btn btn-main">＋ コーナー追加</button>
+    </div>
+    <div id="cornerList" class="corner-admin-list"></div>
+  </section>
+
+  <section class="admin-panel">
+    <h2>表示設定</h2>
+    <label>モニターに表示する呼び出し番号数
+      <select id="maxDisplay">
+        <option value="1">1件</option><option value="2">2件</option>
+        <option value="3">3件</option><option value="4">4件</option><option value="5">5件</option>
+      </select>
+    </label>
+    <button id="saveDisplayBtn" class="btn btn-main">保存</button>
+  </section>
+
+  <section class="admin-panel danger-panel">
+    <h2>イベント終了時</h2>
+    <p>整理券データだけをすべて初期化します。コーナー設定は残ります。</p>
+    <button id="resetBtn" class="btn btn-danger">整理券データを全リセット</button>
+  </section>
+</main>
+</div>
+
+<script type="module">
+import { db, auth, esc, normalizeCorners } from "./common.js";
+import {
+  signInWithEmailAndPassword, signOut, onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {
+  ref, onValue, set, update, get
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
+let settings={corners:[],maxCalledDisplay:3};
+
+document.getElementById("loginBtn").onclick=async()=>{
+  try{
+    await signInWithEmailAndPassword(
+      auth,
+      document.getElementById("email").value.trim(),
+      document.getElementById("password").value
+    );
+  }catch{
+    document.getElementById("loginError").textContent="ログインできません。";
+  }
+};
+document.getElementById("logoutBtn").onclick=()=>signOut(auth);
+
+onAuthStateChanged(auth,user=>{
+  document.getElementById("login").classList.toggle("hidden",!!user);
+  document.getElementById("app").classList.toggle("hidden",!user);
+  if(user) render();
+});
+
+onValue(ref(db,"settings"),snap=>{
+  settings=snap.val()||settings;
+  render();
+});
+
+function render(){
+  if(!auth.currentUser) return;
+  const corners=normalizeCorners(settings.corners);
+  document.getElementById("maxDisplay").value=String(settings.maxCalledDisplay||3);
+  document.getElementById("cornerList").innerHTML=corners.map((c,i)=>`
+    <div class="corner-admin-row">
+      <div class="corner-admin-code">${esc(c.id)}</div>
+      <input id="name-${c.id}" value="${esc(c.name)}">
+      <div class="order-buttons">
+        <button class="icon-btn" data-move="${c.id}" data-dir="up" ${i===0?"disabled":""}>↑</button>
+        <button class="icon-btn" data-move="${c.id}" data-dir="down" ${i===corners.length-1?"disabled":""}>↓</button>
+      </div>
+      <button class="btn btn-sub" data-rename="${c.id}">名前保存</button>
+      <button class="btn btn-delete" data-delete="${c.id}">削除</button>
+    </div>`).join("");
+
+  document.querySelectorAll("[data-rename]").forEach(b=>b.onclick=()=>renameCorner(b.dataset.rename));
+  document.querySelectorAll("[data-delete]").forEach(b=>b.onclick=()=>deleteCorner(b.dataset.delete));
+  document.querySelectorAll("[data-move]").forEach(b=>b.onclick=()=>moveCorner(b.dataset.move,b.dataset.dir));
+}
+
+function nextId(corners){
+  const used=new Set(corners.map(c=>c.id));
+  for(const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") if(!used.has(ch)) return ch;
+  let i=1; while(used.has("C"+i)) i++; return "C"+i;
+}
+
+document.getElementById("addCornerBtn").onclick=async()=>{
+  const name=prompt("追加するコーナー名");
+  if(!name) return;
+  const corners=normalizeCorners(settings.corners);
+  if(corners.length>=12) return alert("最大12コーナーです。");
+  const id=nextId(corners);
+  corners.push({id,name:name.trim().slice(0,30),order:corners.length});
+  await set(ref(db,"settings/corners"),corners);
+  await set(ref(db,`queues/${id}`),{nextNumber:1,tickets:{}});
+};
+
+async function renameCorner(id){
+  const name=document.getElementById("name-"+id).value.trim();
+  if(!name) return;
+  const corners=normalizeCorners(settings.corners).map(c=>c.id===id?{...c,name:name.slice(0,30)}:c);
+  await set(ref(db,"settings/corners"),corners);
+  alert("保存しました");
+}
+
+async function deleteCorner(id){
+  const corners=normalizeCorners(settings.corners);
+  if(corners.length<=1) return alert("最低1コーナーは必要です。");
+  const q=(await get(ref(db,`queues/${id}/tickets`))).val()||{};
+  const active=Object.values(q).some(t=>["waiting","called","hold"].includes(t.status));
+  if(active) return alert("待機中・呼び出し中・保留中の番号があるため削除できません。");
+  if(!confirm("このコーナーを削除しますか？")) return;
+  const next=corners.filter(c=>c.id!==id).map((c,i)=>({...c,order:i}));
+  await set(ref(db,"settings/corners"),next);
+  await set(ref(db,`queues/${id}`),null);
+}
+
+async function moveCorner(id,dir){
+  const corners=normalizeCorners(settings.corners);
+  const i=corners.findIndex(c=>c.id===id);
+  const j=dir==="up"?i-1:i+1;
+  if(j<0||j>=corners.length) return;
+  [corners[i],corners[j]]=[corners[j],corners[i]];
+  corners.forEach((c,k)=>c.order=k);
+  await set(ref(db,"settings/corners"),corners);
+}
+
+document.getElementById("saveDisplayBtn").onclick=async()=>{
+  await update(ref(db,"settings"),{maxCalledDisplay:Number(document.getElementById("maxDisplay").value)});
+  alert("保存しました");
+};
+
+document.getElementById("resetBtn").onclick=async()=>{
+  if(!confirm("全整理券データをリセットしますか？")) return;
+  const corners=normalizeCorners(settings.corners);
+  const fresh={};
+  corners.forEach(c=>fresh[c.id]={nextNumber:1,tickets:{}});
+  await set(ref(db,"queues"),fresh);
+  alert("リセットしました");
+};
+</script>
+</body>
+</html>

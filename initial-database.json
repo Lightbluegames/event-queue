@@ -1,0 +1,36 @@
+{
+  "settings": {
+    "maxCalledDisplay": 3,
+    "corners": [
+      {
+        "id": "A",
+        "name": "体験コーナーA",
+        "order": 0
+      },
+      {
+        "id": "B",
+        "name": "体験コーナーB",
+        "order": 1
+      },
+      {
+        "id": "C",
+        "name": "体験コーナーC",
+        "order": 2
+      }
+    ]
+  },
+  "queues": {
+    "A": {
+      "nextNumber": 1,
+      "tickets": {}
+    },
+    "B": {
+      "nextNumber": 1,
+      "tickets": {}
+    },
+    "C": {
+      "nextNumber": 1,
+      "tickets": {}
+    }
+  }
+}

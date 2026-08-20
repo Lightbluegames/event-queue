@@ -1,0 +1,11 @@
+{
+  "rules": {
+    ".read": true,
+    "settings": {
+      ".write": "auth != null"
+    },
+    "queues": {
+      ".write": "auth != null"
+    }
+  }
+}

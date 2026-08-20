@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>スタッフ操作</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="login" class="login-screen">
+  <div class="login-card">
+    <div class="logo-badge">STAFF</div>
+    <h1>スタッフログイン</h1>
+    <p>Firebase Authenticationで作成したスタッフ用アカウントを使います。</p>
+    <input id="email" type="email" placeholder="メールアドレス">
+    <input id="password" type="password" placeholder="パスワード">
+    <button id="loginBtn" class="btn btn-main btn-wide">ログイン</button>
+    <p id="loginError" class="error"></p>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+<header class="topbar">
+  <div>
+    <h1>整理券 呼び出し管理</h1>
+    <p>クラウド共有・スマホ対応</p>
+  </div>
+  <div class="top-actions">
+    <a href="./display.html" target="_blank" class="top-link">表示画面</a>
+    <a href="./admin.html" class="top-link">設定</a>
+    <button id="logoutBtn" class="top-link button-link">ログアウト</button>
+  </div>
+</header>
+<main id="boards" class="boards"></main>
+</div>
+
+<script type="module">
+import { db, auth, esc, statusLabel, normalizeCorners } from "./common.js";
+import {
+  signInWithEmailAndPassword, signOut, onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {
+  ref, onValue, get, set, update, push, runTransaction, serverTimestamp
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
+let settings={corners:[],maxCalledDisplay:3};
+let queues={};
+
+document.getElementById("loginBtn").onclick=async()=>{
+  const email=document.getElementById("email").value.trim();
+  const password=document.getElementById("password").value;
+  try{
+    await signInWithEmailAndPassword(auth,email,password);
+    document.getElementById("loginError").textContent="";
+  }catch(e){
+    document.getElementById("loginError").textContent="ログインできません。メールアドレスとパスワードを確認してください。";
+  }
+};
+document.getElementById("logoutBtn").onclick=()=>signOut(auth);
+
+onAuthStateChanged(auth,user=>{
+  document.getElementById("login").classList.toggle("hidden",!!user);
+  document.getElementById("app").classList.toggle("hidden",!user);
+  if(user) render();
+});
+
+onValue(ref(db,"settings"),snap=>{settings=snap.val()||settings;render()});
+onValue(ref(db,"queues"),snap=>{queues=snap.val()||{};render()});
+
+function listTickets(id,status){
+  const raw=queues[id]?.tickets || {};
+  return Object.values(raw).filter(t=>t.status===status).sort((a,b)=>a.number-b.number);
+}
+
+function render(){
+  if(!auth.currentUser) return;
+  const root=document.getElementById("boards");
+  root.innerHTML="";
+  normalizeCorners(settings.corners).forEach(corner=>{
+    const id=corner.id;
+    const waiting=listTickets(id,"waiting");
+    const called=listTickets(id,"called").sort((a,b)=>(a.calledAt||0)-(b.calledAt||0));
+    const hold=listTickets(id,"hold");
+
+    const sec=document.createElement("section");
+    sec.className="corner-card";
+    sec.innerHTML=`
+      <div class="corner-head">
+        <div class="corner-name-wrap">
+          <span class="corner-badge">${esc(id)}</span>
+          <div>
+            <h2>${esc(corner.name)}</h2>
+            <p>待ち人数 <strong>${waiting.length}</strong>人</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="add-row">
+        <button class="btn btn-main" data-add="${esc(id)}">＋ 整理券を追加</button>
+        <button class="btn btn-sub" data-custom="${esc(id)}">番号指定</button>
+      </div>
+
+      <div class="section-title"><span>次に呼ぶ</span><span class="count-chip">${waiting.length}</span></div>
+      <div class="ticket-stack">
+        ${waiting.slice(0,3).map(t=>ticketHtml(id,t)).join("")||'<div class="empty-card">待機中の番号はありません</div>'}
+      </div>
+
+      <div class="section-title"><span>呼び出し中</span><span class="count-chip hot">${called.length}</span></div>
+      <div class="ticket-stack">
+        ${called.slice(-3).reverse().map(t=>ticketHtml(id,t)).join("")||'<div class="empty-card">呼び出し中の番号はありません</div>'}
+      </div>
+
+      <details class="hold-box" ${hold.length?"open":""}>
+        <summary>後で呼ぶ <span>${hold.length}</span></summary>
+        <div class="ticket-stack hold-stack">
+          ${hold.map(t=>ticketHtml(id,t)).join("")||'<div class="empty-card">保留中の番号はありません</div>'}
+        </div>
+      </details>`;
+    root.appendChild(sec);
+  });
+
+  root.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>addTicket(b.dataset.add));
+  root.querySelectorAll("[data-custom]").forEach(b=>b.onclick=()=>customTicket(b.dataset.custom));
+  root.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>act(b.dataset.corner,b.dataset.ticket,b.dataset.action));
+}
+
+function ticketHtml(id,t){
+  let buttons="";
+  if(t.status==="waiting"){
+    buttons=`<button class="btn btn-call" data-action="call" data-corner="${id}" data-ticket="${t.id}">呼び出す</button>
+             <button class="btn btn-sub" data-action="hold" data-corner="${id}" data-ticket="${t.id}">後で呼ぶ</button>`;
+  }else if(t.status==="called"){
+    buttons=`<button class="btn btn-done" data-action="complete" data-corner="${id}" data-ticket="${t.id}">完了</button>
+             <button class="btn btn-sub" data-action="restore" data-corner="${id}" data-ticket="${t.id}">待機に戻す</button>`;
+  }else if(t.status==="hold"){
+    buttons=`<button class="btn btn-call" data-action="call" data-corner="${id}" data-ticket="${t.id}">今呼ぶ</button>
+             <button class="btn btn-sub" data-action="restore" data-corner="${id}" data-ticket="${t.id}">待機に戻す</button>
+             <button class="btn btn-delete" data-action="delete" data-corner="${id}" data-ticket="${t.id}">削除</button>`;
+  }
+  return `<div class="ticket ${t.status}">
+    <div class="ticket-top">
+      <div class="num">${esc(id)}-${t.number}</div>
+      <div class="status">${statusLabel(t.status)}</div>
+    </div>
+    <div class="ticket-actions">${buttons}</div>
+  </div>`;
+}
+
+async function addTicket(id){
+  const nextRef=ref(db,`queues/${id}/nextNumber`);
+  const tx=await runTransaction(nextRef,current=>{
+    const n=Number(current||1);
+    return n+1;
+  });
+  const number=Number(tx.snapshot.val())-1;
+  const ticketRef=push(ref(db,`queues/${id}/tickets`));
+  const ticketId=ticketRef.key;
+  await set(ticketRef,{
+    id:ticketId, number, status:"waiting",
+    createdAt:Date.now(), calledAt:0
+  });
+}
+
+async function customTicket(id){
+  const input=prompt("追加する番号を入力してください");
+  if(input===null) return;
+  const num=Number(input);
+  if(!Number.isInteger(num)||num<1||num>9999) return alert("1〜9999の整数を入力してください。");
+  const tickets=Object.values(queues[id]?.tickets||{});
+  if(tickets.some(t=>t.number===num && t.status!=="deleted")) return alert("同じ番号が既にあります。");
+
+  const ticketRef=push(ref(db,`queues/${id}/tickets`));
+  const ticketId=ticketRef.key;
+  await set(ticketRef,{id:ticketId,number:num,status:"waiting",createdAt:Date.now(),calledAt:0});
+
+  await runTransaction(ref(db,`queues/${id}/nextNumber`),current=>{
+    const n=Number(current||1);
+    return num>=n ? num+1 : n;
+  });
+}
+
+async function act(id,ticketId,action){
+  const path=`queues/${id}/tickets/${ticketId}`;
+  const current=(await get(ref(db,path))).val();
+  if(!current) return;
+
+  const map={
+    call:{status:"called",calledAt:Date.now()},
+    hold:{status:"hold"},
+    complete:{status:"completed"},
+    restore:{status:"waiting",calledAt:0},
+    delete:{status:"deleted"}
+  };
+  if(!map[action]) return;
+  await update(ref(db,path),map[action]);
+}
+</script>
+</body>
+</html>
